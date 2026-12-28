@@ -1,0 +1,252 @@
+"""Lagring av utgifter lokalt eller via GitHub REST API."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from logic import empty_data, normalize_data
+
+DEFAULT_DATA_PATH = Path("data/expenses.json")
+DEFAULT_BRANCH = "main"
+GITHUB_API = "https://api.github.com"
+MAX_RETRIES = 5
+REQUEST_TIMEOUT = 20
+
+
+class StorageError(Exception):
+    """Fel vid läsning eller skrivning av utgiftsdata."""
+
+
+def _read_streamlit_secrets() -> dict[str, Any]:
+    try:
+        import streamlit as st
+
+        secrets = st.secrets
+        return {key: secrets[key] for key in secrets}
+    except Exception:
+        return {}
+
+
+def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Hämta GitHub-konfiguration från argument, miljövariabler eller st.secrets."""
+    config: dict[str, Any] = {
+        "GITHUB_TOKEN": os.environ.get("GITHUB_TOKEN", ""),
+        "GITHUB_REPO": os.environ.get("GITHUB_REPO", ""),
+        "GITHUB_BRANCH": os.environ.get("GITHUB_BRANCH", DEFAULT_BRANCH),
+        "DATA_PATH": os.environ.get("DATA_PATH", str(DEFAULT_DATA_PATH)),
+    }
+    secrets = _read_streamlit_secrets()
+    for key in ("GITHUB_TOKEN", "GITHUB_REPO", "GITHUB_BRANCH"):
+        if secrets.get(key):
+            config[key] = secrets.get(key)
+    if overrides:
+        for key, value in overrides.items():
+            if value is not None:
+                config[key] = value
+    config["GITHUB_TOKEN"] = str(config.get("GITHUB_TOKEN") or "").strip()
+    config["GITHUB_REPO"] = str(config.get("GITHUB_REPO") or "").strip()
+    config["GITHUB_BRANCH"] = str(config.get("GITHUB_BRANCH") or DEFAULT_BRANCH).strip() or DEFAULT_BRANCH
+    config["DATA_PATH"] = str(config.get("DATA_PATH") or DEFAULT_DATA_PATH)
+    return config
+
+
+def github_enabled(config: dict[str, Any] | None = None) -> bool:
+    cfg = config or load_config()
+    return bool(cfg.get("GITHUB_TOKEN") and cfg.get("GITHUB_REPO"))
+
+
+def persistence_status(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = config or load_config()
+    if github_enabled(cfg):
+        repo = cfg["GITHUB_REPO"]
+        branch = cfg["GITHUB_BRANCH"]
+        return {
+            "mode": "github",
+            "active": True,
+            "label": "GitHub-lagring aktiv",
+            "detail": f"Utgifterna sparas i {repo} ({branch}).",
+        }
+    return {
+        "mode": "local",
+        "active": False,
+        "label": "Lokal lagring",
+        "detail": (
+            "GitHub-hemligheter saknas, så data sparas bara lokalt i data/expenses.json. "
+            "På Streamlit Community Cloud försvinner lokal data när appen somnar."
+        ),
+    }
+
+
+def _headers(token: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "utgiftskollen-bogfors-ekonomi",
+    }
+
+
+def _contents_url(repo: str, path: str) -> str:
+    return f"{GITHUB_API}/repos/{repo}/contents/{path.lstrip('/')}"
+
+
+def _decode_github_content(payload: dict[str, Any]) -> dict[str, Any]:
+    encoding = payload.get("encoding")
+    content = payload.get("content") or ""
+    if encoding == "base64":
+        raw = base64.b64decode(content).decode("utf-8")
+    else:
+        raw = content
+    if not raw.strip():
+        return empty_data()
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise StorageError("Kunde inte tolka data/expenses.json från GitHub.") from exc
+    return normalize_data(parsed)
+
+
+def _encode_content(data: dict[str, Any]) -> str:
+    text = json.dumps(normalize_data(data), ensure_ascii=False, indent=2) + "\n"
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def _local_path(config: dict[str, Any]) -> Path:
+    return Path(config.get("DATA_PATH") or DEFAULT_DATA_PATH)
+
+
+def read_local(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = config or load_config()
+    path = _local_path(cfg)
+    if not path.exists():
+        data = empty_data()
+        write_local(data, cfg)
+        return data
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise StorageError(f"Kunde inte läsa {path}.") from exc
+    return normalize_data(parsed)
+
+
+def write_local(data: dict[str, Any], config: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = config or load_config()
+    path = _local_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    normalized = normalize_data(data)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(normalized, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp_path.replace(path)
+    return normalized
+
+
+def _github_get_file(cfg: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    url = _contents_url(cfg["GITHUB_REPO"], cfg["DATA_PATH"])
+    response = requests.get(
+        url,
+        headers=_headers(cfg["GITHUB_TOKEN"]),
+        params={"ref": cfg["GITHUB_BRANCH"]},
+        timeout=REQUEST_TIMEOUT,
+    )
+    if response.status_code == 404:
+        return None, None
+    if response.status_code >= 400:
+        raise StorageError(
+            f"Kunde inte läsa från GitHub ({response.status_code}): {response.text[:300]}"
+        )
+    payload = response.json()
+    if isinstance(payload, list):
+        raise StorageError("Sökvägen på GitHub pekar på en mapp, inte en fil.")
+    return _decode_github_content(payload), payload.get("sha")
+
+
+def _github_put_file(
+    cfg: dict[str, Any],
+    data: dict[str, Any],
+    sha: str | None,
+    message: str,
+) -> requests.Response:
+    url = _contents_url(cfg["GITHUB_REPO"], cfg["DATA_PATH"])
+    body: dict[str, Any] = {
+        "message": message,
+        "content": _encode_content(data),
+        "branch": cfg["GITHUB_BRANCH"],
+    }
+    if sha:
+        body["sha"] = sha
+    return requests.put(
+        url,
+        headers=_headers(cfg["GITHUB_TOKEN"]),
+        json=body,
+        timeout=REQUEST_TIMEOUT,
+    )
+
+
+def read_github(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = config or load_config()
+    data, _sha = _github_get_file(cfg)
+    if data is None:
+        data = empty_data()
+        write_github(data, cfg, message="Skapa data/expenses.json")
+        return data
+    return data
+
+
+def write_github(
+    data: dict[str, Any],
+    config: dict[str, Any] | None = None,
+    message: str = "Uppdatera utgifter från Utgiftskollen",
+) -> dict[str, Any]:
+    cfg = config or load_config()
+    normalized = normalize_data(data)
+    last_error = "Okänt fel vid GitHub-skrivning."
+
+    for attempt in range(MAX_RETRIES):
+        _current, sha = _github_get_file(cfg)
+        response = _github_put_file(cfg, normalized, sha, message)
+        if response.status_code in (200, 201):
+            return normalized
+        if response.status_code in (409, 422):
+            last_error = (
+                f"Konflikt när filen skulle sparas (försök {attempt + 1}/{MAX_RETRIES})."
+            )
+            time.sleep(0.4 * (attempt + 1))
+            continue
+        raise StorageError(
+            f"Kunde inte spara till GitHub ({response.status_code}): {response.text[:300]}"
+        )
+
+    raise StorageError(
+        last_error + " Ladda om sidan och försök igen så att den senaste versionen hämtas."
+    )
+
+
+def load_data(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = config or load_config()
+    if github_enabled(cfg):
+        return read_github(cfg)
+    return read_local(cfg)
+
+
+def save_data(
+    data: dict[str, Any],
+    config: dict[str, Any] | None = None,
+    message: str = "Uppdatera utgifter från Utgiftskollen",
+) -> dict[str, Any]:
+    cfg = config or load_config()
+    if github_enabled(cfg):
+        saved = write_github(data, cfg, message=message)
+        # Spegla även lokalt så att en nyss sparad version finns kvar i sessionen.
+        try:
+            write_local(saved, cfg)
+        except OSError:
+            pass
+        return saved
+    return write_local(data, cfg)
