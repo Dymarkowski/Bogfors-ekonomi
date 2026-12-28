@@ -340,7 +340,10 @@ def page_overview(data: dict) -> None:
             )
             if copied:
                 persist(updated, f"Kopiera fasta utgifter till {month_label(year, month)}")
-                flash(f"{copied} fasta utgifter kopierades och är nu obetalda.")
+                if copied == 1:
+                    flash("1 fast utgift kopierades och är nu obetald.")
+                else:
+                    flash(f"{copied} fasta utgifter kopierades och är nu obetalda.")
             else:
                 flash(
                     "Inga nya fasta utgifter att kopiera. Antingen saknas de i förra månaden, "
