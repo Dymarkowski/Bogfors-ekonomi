@@ -483,6 +483,30 @@ hr {{
     border-color: var(--line) !important;
 }}
 
+.missing-chip {{
+    display: inline-block;
+    margin-left: 0.35rem;
+    padding: 0.08rem 0.4rem;
+    border-radius: 999px;
+    background: rgba(224, 163, 106, 0.16);
+    color: var(--amber);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    vertical-align: middle;
+}}
+
+.warn-banner {{
+    background: rgba(224, 163, 106, 0.12);
+    border: 1px solid rgba(224, 163, 106, 0.35);
+    color: var(--amber);
+    border-radius: 14px;
+    padding: 0.7rem 0.9rem;
+    margin: 0.4rem 0 0.8rem 0;
+    font-weight: 700;
+}}
+
 .login-card {{
     background: linear-gradient(180deg, var(--surface-2) 0%, var(--surface) 100%);
     border: 1px solid var(--line-strong);
