@@ -103,7 +103,7 @@ def test_settlement_when_one_person_paid_everything():
     assert result["person2_share"] == 600
     assert result["amount"] == 600
     assert result["direction"] == "person2_pays_person1"
-    assert "Sambo ska swisha Jimmy 600 kr." == result["summary"]
+    assert "Viktoria ska swisha Jimmy 600 kr." == result["summary"]
 
 
 def test_settlement_ignores_unpaid_expenses_by_default():
@@ -192,9 +192,54 @@ def test_copy_fixed_expenses_from_december_to_january():
 def test_normalize_data_repairs_missing_fields():
     raw = {"settings": {"person1_name": "Jimmy"}, "expenses": [{"amount": "nope"}]}
     data = normalize_data(raw)
-    assert data["settings"]["person2_name"] == "Sambo"
+    assert data["settings"]["person2_name"] == "Viktoria"
     assert data["expenses"] == []
     assert "Boende & Hyra" in data["settings"]["categories"]
+
+
+def test_old_default_name_sambo_migrates_without_breaking_expenses():
+    raw = {
+        "settings": {"person1_name": "Jimmy", "person2_name": "Sambo", "person1_share": 50},
+        "expenses": [
+            {
+                "id": "old-1",
+                "year": 2026,
+                "month": 12,
+                "category": "Mat & Dagligvaror",
+                "amount": 400,
+                "paid_by": "Sambo",
+                "split": "Sambo",
+                "description": "ICA",
+                "paid": True,
+                "fixed": False,
+            },
+            {
+                "id": "old-2",
+                "year": 2026,
+                "month": 12,
+                "category": "Boende & Hyra",
+                "amount": 1000,
+                "paid_by": "person2",
+                "split": "default",
+                "description": "Hyra",
+                "paid": True,
+                "fixed": True,
+            },
+        ],
+    }
+    data = normalize_data(raw)
+    assert data["settings"]["person2_name"] == "Viktoria"
+    assert data["expenses"][0]["paid_by"] == "person2"
+    assert data["expenses"][0]["split"] == "person2"
+    assert data["expenses"][1]["paid_by"] == "person2"
+    result = settlement(data["expenses"], data["settings"])
+    assert result["person2_paid"] == 1400
+    assert "Jimmy ska swisha Viktoria" in result["summary"]
+
+
+def test_custom_second_person_name_is_preserved():
+    data = normalize_data({"settings": {"person2_name": "Alex"}, "expenses": []})
+    assert data["settings"]["person2_name"] == "Alex"
 
 
 def test_local_storage_roundtrip(tmp_path: Path):

@@ -1,4 +1,4 @@
-"""Beräkningslogik för Utgiftskollen / Bogfors Ekonomi."""
+"""Beräkningslogik för Utgiftskollen / Dyfors Ekonomi."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def utc_now_iso() -> str:
 def default_settings() -> dict[str, Any]:
     return {
         "person1_name": "Jimmy",
-        "person2_name": "Sambo",
+        "person2_name": "Viktoria",
         "person1_share": 50.0,
         "categories": list(DEFAULT_CATEGORIES),
     }
@@ -92,7 +92,7 @@ def person_name(settings: dict[str, Any], person_key: str) -> str:
     if person_key == "person1":
         return str(settings.get("person1_name") or "Jimmy")
     if person_key == "person2":
-        return str(settings.get("person2_name") or "Sambo")
+        return str(settings.get("person2_name") or "Viktoria")
     return person_key
 
 
@@ -139,7 +139,11 @@ def normalize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     p1 = str(raw.get("person1_name") or settings["person1_name"]).strip()
     p2 = str(raw.get("person2_name") or settings["person2_name"]).strip()
     settings["person1_name"] = p1 or "Jimmy"
-    settings["person2_name"] = p2 or "Sambo"
+    # Äldre standardnamn utan egen namnändring ska visas som Viktoria.
+    if not p2 or p2.casefold() == "sambo":
+        settings["person2_name"] = "Viktoria"
+    else:
+        settings["person2_name"] = p2
     settings["person1_share"] = person1_share_percent(raw)
 
     categories: list[str] = []
@@ -157,7 +161,50 @@ def normalize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     return settings
 
 
-def normalize_expense(raw: dict[str, Any]) -> dict[str, Any] | None:
+def resolve_person_key(value: Any, settings: dict[str, Any] | None = None) -> str:
+    """Koppla betalare till stabilt id. Namn som Sambo/Viktoria pekar på person 2."""
+    raw = str(value or "").strip()
+    if raw in VALID_PAYERS:
+        return raw
+    folded = raw.casefold()
+    settings = settings or default_settings()
+    person1_names = {str(settings.get("person1_name") or "Jimmy").casefold(), "jimmy"}
+    person2_names = {
+        str(settings.get("person2_name") or "Viktoria").casefold(),
+        "sambo",
+        "viktoria",
+    }
+    if folded in person1_names:
+        return "person1"
+    if folded in person2_names:
+        return "person2"
+    return "person1"
+
+
+def resolve_split(value: Any, settings: dict[str, Any] | None = None) -> str:
+    raw = str(value or "").strip()
+    if raw in VALID_SPLITS:
+        return raw
+    if not raw:
+        return SPLIT_DEFAULT
+    settings = settings or default_settings()
+    folded = raw.casefold()
+    known_person2 = {
+        "sambo",
+        "viktoria",
+        str(settings.get("person2_name") or "").casefold(),
+    }
+    known_person1 = {"jimmy", str(settings.get("person1_name") or "").casefold()}
+    if folded in known_person2:
+        return SPLIT_PERSON2
+    if folded in known_person1:
+        return SPLIT_PERSON1
+    return SPLIT_DEFAULT
+
+
+def normalize_expense(
+    raw: dict[str, Any], settings: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     try:
@@ -171,8 +218,8 @@ def normalize_expense(raw: dict[str, Any]) -> dict[str, Any] | None:
     if amount < 0:
         return None
 
-    paid_by = raw.get("paid_by") if raw.get("paid_by") in VALID_PAYERS else "person1"
-    split = raw.get("split") if raw.get("split") in VALID_SPLITS else SPLIT_DEFAULT
+    paid_by = resolve_person_key(raw.get("paid_by"), settings)
+    split = resolve_split(raw.get("split"), settings)
     category = str(raw.get("category") or "Övrigt").strip() or "Övrigt"
     description = str(raw.get("description") or "").strip()
     expense_id = str(raw.get("id") or uuid.uuid4())
@@ -202,7 +249,7 @@ def normalize_data(raw: Any) -> dict[str, Any]:
     data["settings"] = normalize_settings(raw.get("settings"))
     expenses: list[dict[str, Any]] = []
     for item in raw.get("expenses") or []:
-        expense = normalize_expense(item)
+        expense = normalize_expense(item, data["settings"])
         if expense:
             expenses.append(expense)
             category = expense["category"]
