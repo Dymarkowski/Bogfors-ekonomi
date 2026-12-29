@@ -545,6 +545,47 @@ def bills_for_month(bills: list[dict[str, Any]], year: int, month: int) -> list[
     return rows
 
 
+def set_bill_paid(data: dict[str, Any], bill_id: str, paid: bool | None = None) -> dict[str, Any]:
+    """Ändra betald-status på en räkning. paid=None växlar status."""
+    updated = copy.deepcopy(data)
+    for bill in updated.get("bills") or []:
+        if bill.get("id") == bill_id:
+            bill["paid"] = (not bool(bill.get("paid"))) if paid is None else bool(paid)
+            bill["updated_at"] = utc_now_iso()
+            break
+    return updated
+
+
+def set_bill_amount(data: dict[str, Any], bill_id: str, amount: float) -> dict[str, Any]:
+    updated = copy.deepcopy(data)
+    for bill in updated.get("bills") or []:
+        if bill.get("id") == bill_id:
+            bill["amount"] = round(float(amount), 2)
+            bill["updated_at"] = utc_now_iso()
+            break
+    return updated
+
+
+def mark_month_bills_paid(
+    data: dict[str, Any],
+    year: int,
+    month: int,
+    paid: bool,
+    paid_by: str | None = None,
+) -> dict[str, Any]:
+    """Sätt betald-status på månadens räkningar i en enda ändring."""
+    updated = copy.deepcopy(data)
+    now = utc_now_iso()
+    for bill in updated.get("bills") or []:
+        if bill.get("year") != year or bill.get("month") != month:
+            continue
+        if paid_by and bill.get("paid_by") != paid_by:
+            continue
+        bill["paid"] = bool(paid)
+        bill["updated_at"] = now
+    return updated
+
+
 def bill_has_amount(bill: dict[str, Any]) -> bool:
     amount = bill.get("amount")
     return amount is not None and amount != ""
