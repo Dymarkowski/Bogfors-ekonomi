@@ -6,5 +6,6 @@ __pycache__/
 venv/
 .env
 .streamlit/secrets.toml
+data/expenses.json
 data/expenses.json.tmp
 .DS_Store

@@ -1,4 +1,4 @@
-"""Lagring av utgifter lokalt eller via GitHub REST API."""
+"""Lagring av utgifter lokalt eller i ett separat privat GitHub-repo."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ import requests
 
 from logic import empty_data, normalize_data
 
-DEFAULT_DATA_PATH = Path("data/expenses.json")
+DEFAULT_LOCAL_DATA_PATH = Path("data/expenses.json")
+DEFAULT_GITHUB_DATA_PATH = "expenses.json"
 DEFAULT_BRANCH = "main"
 GITHUB_API = "https://api.github.com"
 MAX_RETRIES = 5
@@ -35,15 +36,16 @@ def _read_streamlit_secrets() -> dict[str, Any]:
 
 
 def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Hämta GitHub-konfiguration från argument, miljövariabler eller st.secrets."""
+    """Hämta lagringskonfiguration från argument, miljövariabler eller st.secrets."""
     config: dict[str, Any] = {
         "GITHUB_TOKEN": os.environ.get("GITHUB_TOKEN", ""),
         "GITHUB_REPO": os.environ.get("GITHUB_REPO", ""),
         "GITHUB_BRANCH": os.environ.get("GITHUB_BRANCH", DEFAULT_BRANCH),
-        "DATA_PATH": os.environ.get("DATA_PATH", str(DEFAULT_DATA_PATH)),
+        "GITHUB_DATA_PATH": os.environ.get("GITHUB_DATA_PATH", DEFAULT_GITHUB_DATA_PATH),
+        "DATA_PATH": os.environ.get("DATA_PATH", str(DEFAULT_LOCAL_DATA_PATH)),
     }
     secrets = _read_streamlit_secrets()
-    for key in ("GITHUB_TOKEN", "GITHUB_REPO", "GITHUB_BRANCH"):
+    for key in ("GITHUB_TOKEN", "GITHUB_REPO", "GITHUB_BRANCH", "GITHUB_DATA_PATH"):
         if secrets.get(key):
             config[key] = secrets.get(key)
     if overrides:
@@ -53,7 +55,9 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     config["GITHUB_TOKEN"] = str(config.get("GITHUB_TOKEN") or "").strip()
     config["GITHUB_REPO"] = str(config.get("GITHUB_REPO") or "").strip()
     config["GITHUB_BRANCH"] = str(config.get("GITHUB_BRANCH") or DEFAULT_BRANCH).strip() or DEFAULT_BRANCH
-    config["DATA_PATH"] = str(config.get("DATA_PATH") or DEFAULT_DATA_PATH)
+    github_path = str(config.get("GITHUB_DATA_PATH") or DEFAULT_GITHUB_DATA_PATH).strip()
+    config["GITHUB_DATA_PATH"] = github_path.lstrip("/") or DEFAULT_GITHUB_DATA_PATH
+    config["DATA_PATH"] = str(config.get("DATA_PATH") or DEFAULT_LOCAL_DATA_PATH)
     return config
 
 
@@ -67,11 +71,12 @@ def persistence_status(config: dict[str, Any] | None = None) -> dict[str, Any]:
     if github_enabled(cfg):
         repo = cfg["GITHUB_REPO"]
         branch = cfg["GITHUB_BRANCH"]
+        path = cfg["GITHUB_DATA_PATH"]
         return {
             "mode": "github",
             "active": True,
             "label": "GitHub-lagring aktiv",
-            "detail": f"Utgifterna sparas i {repo} ({branch}).",
+            "detail": f"Utgifterna sparas i det privata repot {repo} ({branch}/{path}).",
         }
     return {
         "mode": "local",
@@ -97,6 +102,10 @@ def _contents_url(repo: str, path: str) -> str:
     return f"{GITHUB_API}/repos/{repo}/contents/{path.lstrip('/')}"
 
 
+def _github_path(cfg: dict[str, Any]) -> str:
+    return str(cfg.get("GITHUB_DATA_PATH") or DEFAULT_GITHUB_DATA_PATH)
+
+
 def _decode_github_content(payload: dict[str, Any]) -> dict[str, Any]:
     encoding = payload.get("encoding")
     content = payload.get("content") or ""
@@ -109,7 +118,7 @@ def _decode_github_content(payload: dict[str, Any]) -> dict[str, Any]:
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise StorageError("Kunde inte tolka data/expenses.json från GitHub.") from exc
+        raise StorageError("Kunde inte tolka utgiftsfilen från GitHub.") from exc
     return normalize_data(parsed)
 
 
@@ -119,7 +128,7 @@ def _encode_content(data: dict[str, Any]) -> str:
 
 
 def _local_path(config: dict[str, Any]) -> Path:
-    return Path(config.get("DATA_PATH") or DEFAULT_DATA_PATH)
+    return Path(config.get("DATA_PATH") or DEFAULT_LOCAL_DATA_PATH)
 
 
 def read_local(config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -148,7 +157,7 @@ def write_local(data: dict[str, Any], config: dict[str, Any] | None = None) -> d
 
 
 def _github_get_file(cfg: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
-    url = _contents_url(cfg["GITHUB_REPO"], cfg["DATA_PATH"])
+    url = _contents_url(cfg["GITHUB_REPO"], _github_path(cfg))
     response = requests.get(
         url,
         headers=_headers(cfg["GITHUB_TOKEN"]),
@@ -173,7 +182,7 @@ def _github_put_file(
     sha: str | None,
     message: str,
 ) -> requests.Response:
-    url = _contents_url(cfg["GITHUB_REPO"], cfg["DATA_PATH"])
+    url = _contents_url(cfg["GITHUB_REPO"], _github_path(cfg))
     body: dict[str, Any] = {
         "message": message,
         "content": _encode_content(data),
@@ -193,9 +202,7 @@ def read_github(config: dict[str, Any] | None = None) -> dict[str, Any]:
     cfg = config or load_config()
     data, _sha = _github_get_file(cfg)
     if data is None:
-        data = empty_data()
-        write_github(data, cfg, message="Skapa data/expenses.json")
-        return data
+        return empty_data()
     return data
 
 
@@ -242,11 +249,5 @@ def save_data(
 ) -> dict[str, Any]:
     cfg = config or load_config()
     if github_enabled(cfg):
-        saved = write_github(data, cfg, message=message)
-        # Spegla även lokalt så att en nyss sparad version finns kvar i sessionen.
-        try:
-            write_local(saved, cfg)
-        except OSError:
-            pass
-        return saved
+        return write_github(data, cfg, message=message)
     return write_local(data, cfg)

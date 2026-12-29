@@ -483,6 +483,37 @@ hr {{
     border-color: var(--line) !important;
 }}
 
+.login-card {{
+    background: linear-gradient(180deg, var(--surface-2) 0%, var(--surface) 100%);
+    border: 1px solid var(--line-strong);
+    border-radius: 24px;
+    padding: 1.4rem 1.3rem 0.4rem 1.3rem;
+    margin-top: 1.4rem;
+    box-shadow: var(--shadow);
+}}
+
+.login-kicker {{
+    color: var(--accent);
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    margin: 0 0 0.35rem 0;
+}}
+
+.login-title {{
+    margin: 0;
+    font-size: 1.8rem;
+    font-weight: 800;
+    letter-spacing: -0.045em;
+    color: var(--text);
+}}
+
+.login-copy {{
+    color: var(--muted);
+    margin: 0.45rem 0 0.2rem 0;
+}}
+
 @media (max-width: 640px) {{
     .block-container {{
         padding-left: 0.85rem !important;

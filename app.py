@@ -34,6 +34,14 @@ from logic import (
     settlement,
     split_label,
 )
+from auth import (
+    load_auth_config,
+    local_password_opt_out,
+    lockout_remaining,
+    password_is_configured,
+    passwords_match,
+    register_failure,
+)
 from storage import StorageError, load_data, persistence_status, save_data
 from styles import inject_styles
 
@@ -922,15 +930,99 @@ def page_settings(data: dict) -> None:
     st.markdown('<div class="section-label">Så här sparas datan</div>', unsafe_allow_html=True)
     st.write(
         "När `GITHUB_TOKEN` och `GITHUB_REPO` finns i appens secrets sparas "
-        "`data/expenses.json` direkt till GitHub. Annars används den lokala filen, "
-        "vilket räcker för utveckling men inte för Streamlit Community Cloud."
+        "utgifterna i det privata datarepot. Annars används den lokala filen "
+        "`data/expenses.json`, vilket räcker för utveckling men inte för "
+        "Streamlit Community Cloud."
     )
+    if password_is_configured():
+        if st.button("Logga ut", width="stretch"):
+            st.session_state["authenticated"] = False
+            st.rerun()
+
+
+def render_setup_needed() -> None:
+    st.markdown(
+        """
+        <div class="login-card">
+          <p class="login-kicker">Bogfors Ekonomi</p>
+          <p class="login-title">Utgiftskollen</p>
+          <p class="login-copy">Appen saknar lösenord. Lägg in <code>APP_PASSWORD</code> i secrets innan den används publikt.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.info(
+        "På Streamlit Community Cloud: öppna appens Settings → Secrets och lägg till "
+        "`APP_PASSWORD`. För lokal utveckling utan lösenord, sätt `DEV_NO_PASSWORD = true` "
+        "i `.streamlit/secrets.toml` eller som miljövariabel."
+    )
+
+
+def render_login() -> None:
+    st.markdown(
+        """
+        <div class="login-card">
+          <p class="login-kicker">Bogfors Ekonomi</p>
+          <p class="login-title">Logga in</p>
+          <p class="login-copy">Ange hushållets lösenord för att öppna Utgiftskollen.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    remaining = lockout_remaining(
+        int(st.session_state.get("failed_attempts") or 0),
+        float(st.session_state.get("locked_until") or 0),
+    )
+    if remaining:
+        st.error(f"För många felaktiga försök. Vänta {remaining} sekunder och försök igen.")
+        return
+
+    with st.form("login_form"):
+        password = st.text_input("Lösenord", type="password")
+        submitted = st.form_submit_button("Logga in", width="stretch", type="primary")
+
+    if not submitted:
+        return
+
+    expected = load_auth_config()["APP_PASSWORD"]
+    if passwords_match(password, expected):
+        st.session_state["authenticated"] = True
+        st.session_state["failed_attempts"] = 0
+        st.session_state["locked_until"] = 0.0
+        st.rerun()
+
+    attempts, locked_until = register_failure(int(st.session_state.get("failed_attempts") or 0))
+    st.session_state["failed_attempts"] = attempts
+    st.session_state["locked_until"] = locked_until
+    if locked_until:
+        st.error("Fel lösenord. Kontot är tillfälligt låst efter flera misslyckade försök.")
+    else:
+        st.error("Fel lösenord. Försök igen.")
+
+
+def require_access() -> bool:
+    config = load_auth_config()
+    if local_password_opt_out(config):
+        return True
+    if not password_is_configured(config):
+        render_setup_needed()
+        return False
+    if st.session_state.get("authenticated"):
+        return True
+    render_login()
+    return False
 
 
 def main() -> None:
     inject_styles()
     ensure_state()
+    st.session_state.setdefault("authenticated", False)
+    st.session_state.setdefault("failed_attempts", 0)
+    st.session_state.setdefault("locked_until", 0.0)
     show_flash()
+    if not require_access():
+        st.stop()
+        return
     try:
         data = load_app_data()
     except StorageError as exc:

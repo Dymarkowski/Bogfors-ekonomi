@@ -17,9 +17,17 @@ from logic import (
     normalize_data,
     settlement,
 )
+from auth import (
+    local_password_opt_out,
+    lockout_remaining,
+    password_is_configured,
+    passwords_match,
+    register_failure,
+)
 from storage import (
     StorageError,
     github_enabled,
+    load_config,
     load_data,
     persistence_status,
     read_local,
@@ -230,8 +238,9 @@ def test_write_local_is_atomic_and_normalized(tmp_path: Path):
 def _github_config(tmp_path: Path) -> dict:
     return {
         "GITHUB_TOKEN": "test-token",
-        "GITHUB_REPO": "Dymarkowski/Bogfors-ekonomi",
+        "GITHUB_REPO": "Dymarkowski/Bogfors-ekonomi-data",
         "GITHUB_BRANCH": "main",
+        "GITHUB_DATA_PATH": "expenses.json",
         "DATA_PATH": str(tmp_path / "expenses.json"),
     }
 
@@ -266,6 +275,9 @@ def test_github_read_and_write_updates_sha(tmp_path: Path):
     assert put_body["sha"] == "sha-1"
     assert put_body["branch"] == "main"
     assert persistence_status(config)["mode"] == "github"
+    get_url = get_mock.call_args.args[0]
+    assert get_url.endswith("/repos/Dymarkowski/Bogfors-ekonomi-data/contents/expenses.json")
+    assert not (tmp_path / "expenses.json").exists()
 
 
 def test_github_write_retries_on_conflict(tmp_path: Path):
@@ -314,7 +326,22 @@ def test_github_write_raises_after_repeated_conflicts(tmp_path: Path):
             write_github(empty_data(), config)
 
 
-def test_github_creates_missing_file(tmp_path: Path):
+def test_github_missing_file_is_treated_as_empty_data(tmp_path: Path):
+    config = _github_config(tmp_path)
+    missing = Mock(status_code=404, text="not found")
+
+    with patch("storage.requests.get", return_value=missing) as get_mock, patch(
+        "storage.requests.put"
+    ) as put_mock:
+        data = load_data(config)
+
+    assert data["expenses"] == []
+    assert data["settings"]["person1_name"] == "Jimmy"
+    assert get_mock.called
+    put_mock.assert_not_called()
+
+
+def test_github_creates_file_on_first_save(tmp_path: Path):
     config = _github_config(tmp_path)
     missing = Mock(status_code=404, text="not found")
     created = Mock(status_code=201, text="created")
@@ -322,7 +349,49 @@ def test_github_creates_missing_file(tmp_path: Path):
     with patch("storage.requests.get", return_value=missing), patch(
         "storage.requests.put", return_value=created
     ) as put_mock:
-        data = load_data(config)
+        save_data(empty_data(), config, message="Skapa expenses.json")
 
-    assert data["expenses"] == []
+    put_url = put_mock.call_args.args[0]
+    assert put_url.endswith("/repos/Dymarkowski/Bogfors-ekonomi-data/contents/expenses.json")
     assert "sha" not in put_mock.call_args.kwargs["json"]
+    assert put_mock.call_args.kwargs["json"]["branch"] == "main"
+
+
+def test_github_data_path_and_repo_are_configurable():
+    config = load_config(
+        {
+            "GITHUB_TOKEN": "token",
+            "GITHUB_REPO": "Dymarkowski/Bogfors-ekonomi-data",
+            "GITHUB_BRANCH": "main",
+            "GITHUB_DATA_PATH": "bogfors/expenses.json",
+        }
+    )
+    assert config["GITHUB_REPO"] == "Dymarkowski/Bogfors-ekonomi-data"
+    assert config["GITHUB_DATA_PATH"] == "bogfors/expenses.json"
+    status = persistence_status(config)
+    assert "Bogfors-ekonomi-data" in status["detail"]
+    assert "bogfors/expenses.json" in status["detail"]
+
+
+def test_password_match_uses_exact_secret():
+    assert passwords_match("hemligt", "hemligt")
+    assert not passwords_match("fel", "hemligt")
+    assert not passwords_match("hemligt ", "hemligt")
+
+
+def test_password_required_unless_explicit_local_opt_out():
+    assert password_is_configured({"APP_PASSWORD": "abc", "DEV_NO_PASSWORD": False})
+    assert not local_password_opt_out({"APP_PASSWORD": "", "DEV_NO_PASSWORD": False})
+    assert local_password_opt_out({"APP_PASSWORD": "", "DEV_NO_PASSWORD": True})
+    assert not local_password_opt_out({"APP_PASSWORD": "abc", "DEV_NO_PASSWORD": True})
+
+
+def test_lockout_after_repeated_failures():
+    attempts = 0
+    locked_until = 0.0
+    now = 1_000.0
+    for _ in range(5):
+        attempts, locked_until = register_failure(attempts, now=now)
+    assert attempts == 5
+    assert lockout_remaining(attempts, locked_until, now=now) > 0
+    assert lockout_remaining(attempts, locked_until, now=locked_until + 1) == 0
