@@ -22,10 +22,12 @@ from logic import (
     create_month_from_templates,
     empty_data,
     format_sek,
+    mark_month_bills_paid,
     missing_amount_bills,
     new_template,
     normalize_data,
     purchase_balance,
+    set_bill_paid,
     settle_up,
 )
 from storage import (
@@ -36,6 +38,7 @@ from storage import (
     persistence_status,
     read_local,
     save_data,
+    update_data,
     write_github,
     write_local,
 )
@@ -420,6 +423,70 @@ def test_password_required_unless_explicit_local_opt_out():
     assert password_is_configured({"APP_PASSWORD": "abc", "DEV_NO_PASSWORD": False})
     assert local_password_opt_out({"APP_PASSWORD": "", "DEV_NO_PASSWORD": True})
     assert not local_password_opt_out({"APP_PASSWORD": "abc", "DEV_NO_PASSWORD": True})
+
+
+def _month_with_bills(count: int = 12) -> dict:
+    data = empty_data()
+    for index in range(count):
+        kind = BILL_VARIABLE if index % 3 == 0 else BILL_FIXED
+        data["bill_templates"].append(
+            new_template(
+                name=f"Räkning {index + 1}",
+                category="Övrigt",
+                kind=kind,
+                paid_by="person1" if index % 2 == 0 else "person2",
+                default_amount=None if kind == BILL_VARIABLE else 100 + index,
+                sort_order=index,
+            )
+        )
+    data, _added, _skipped = create_month_from_templates(data, 2026, 12)
+    for bill in data["bills"]:
+        if bill["amount"] is None:
+            bill["amount"] = 250
+    return data
+
+
+def test_many_sequential_toggles_persist(tmp_path: Path):
+    path = tmp_path / "expenses.json"
+    config = {"GITHUB_TOKEN": "", "GITHUB_REPO": "", "DATA_PATH": str(path)}
+    data = _month_with_bills(12)
+    save_data(data, config)
+    bill_ids = [bill["id"] for bill in load_data(config)["bills"]]
+    for bill_id in bill_ids:
+        update_data(lambda latest, current_id=bill_id: set_bill_paid(latest, current_id, True), config)
+    loaded = load_data(config)
+    assert len(loaded["bills"]) == 12
+    assert all(bill["paid"] for bill in loaded["bills"])
+    assert all(bill["amount"] is not None for bill in loaded["bills"])
+
+
+def test_stale_snapshot_does_not_wipe_earlier_toggle(tmp_path: Path):
+    path = tmp_path / "expenses.json"
+    config = {"GITHUB_TOKEN": "", "GITHUB_REPO": "", "DATA_PATH": str(path)}
+    data = _month_with_bills(4)
+    save_data(data, config)
+    first_id = data["bills"][0]["id"]
+    second_id = data["bills"][1]["id"]
+
+    update_data(lambda latest: set_bill_paid(latest, first_id, True), config)
+    update_data(lambda latest: set_bill_paid(latest, second_id, True), config)
+
+    loaded = load_data(config)
+    paid = {bill["id"]: bill["paid"] for bill in loaded["bills"]}
+    assert paid[first_id] is True
+    assert paid[second_id] is True
+
+
+def test_bulk_mark_month_paid_and_undo():
+    data = _month_with_bills(6)
+    marked = mark_month_bills_paid(data, 2026, 12, True)
+    assert all(bill["paid"] for bill in marked["bills"])
+    only_person1 = mark_month_bills_paid(data, 2026, 12, True, "person1")
+    assert all(bill["paid"] for bill in only_person1["bills"] if bill["paid_by"] == "person1")
+    assert all(not bill["paid"] for bill in only_person1["bills"] if bill["paid_by"] == "person2")
+    undone = mark_month_bills_paid(marked, 2026, 12, False)
+    assert all(not bill["paid"] for bill in undone["bills"])
+    assert all(bill["amount"] is not None for bill in undone["bills"])
 
 
 def test_lockout_after_repeated_failures():

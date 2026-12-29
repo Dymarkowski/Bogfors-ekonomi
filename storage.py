@@ -5,9 +5,10 @@ from __future__ import annotations
 import base64
 import json
 import os
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import requests
 
@@ -16,9 +17,10 @@ from logic import empty_data, normalize_data
 DEFAULT_LOCAL_DATA_PATH = Path("data/expenses.json")
 DEFAULT_GITHUB_DATA_PATH = "expenses.json"
 DEFAULT_BRANCH = "main"
-GITHUB_API = "https://api.github.com"
+GITHUB_API = os.environ.get("GITHUB_API", "https://api.github.com")
 MAX_RETRIES = 5
 REQUEST_TIMEOUT = 20
+_WRITE_LOCK = threading.Lock()
 
 
 class StorageError(Exception):
@@ -210,20 +212,24 @@ def write_github(
     data: dict[str, Any],
     config: dict[str, Any] | None = None,
     message: str = "Uppdatera utgifter från Utgiftskollen",
+    retry_on_conflict: bool = True,
 ) -> dict[str, Any]:
     cfg = config or load_config()
     normalized = normalize_data(data)
     last_error = "Okänt fel vid GitHub-skrivning."
+    attempts = MAX_RETRIES if retry_on_conflict else 1
 
-    for attempt in range(MAX_RETRIES):
+    for attempt in range(attempts):
         _current, sha = _github_get_file(cfg)
         response = _github_put_file(cfg, normalized, sha, message)
         if response.status_code in (200, 201):
             return normalized
         if response.status_code in (409, 422):
             last_error = (
-                f"Konflikt när filen skulle sparas (försök {attempt + 1}/{MAX_RETRIES})."
+                f"Konflikt när filen skulle sparas (försök {attempt + 1}/{attempts})."
             )
+            if not retry_on_conflict:
+                raise StorageError(last_error)
             time.sleep(0.4 * (attempt + 1))
             continue
         raise StorageError(
@@ -251,3 +257,33 @@ def save_data(
     if github_enabled(cfg):
         return write_github(data, cfg, message=message)
     return write_local(data, cfg)
+
+
+def update_data(
+    mutator: Callable[[dict[str, Any]], dict[str, Any]],
+    config: dict[str, Any] | None = None,
+    message: str = "Uppdatera utgifter från Utgiftskollen",
+) -> dict[str, Any]:
+    """Läs senaste sparade data, ändra den och skriv tillbaka.
+
+    Varje ändring utgår från lagringen, inte från en gammal sessionskopia.
+    Om GitHub svarar med konflikt läses filen om och ändringen görs igen.
+    """
+    cfg = config or load_config()
+    last_error: Exception | None = None
+    with _WRITE_LOCK:
+        for attempt in range(MAX_RETRIES):
+            current = load_data(cfg)
+            updated = normalize_data(mutator(current))
+            try:
+                if github_enabled(cfg):
+                    return write_github(updated, cfg, message=message, retry_on_conflict=False)
+                return write_local(updated, cfg)
+            except StorageError as exc:
+                last_error = exc
+                if "Konflikt" not in str(exc) and "409" not in str(exc) and "422" not in str(exc):
+                    raise
+                time.sleep(0.3 * (attempt + 1))
+        raise StorageError(
+            str(last_error) if last_error else "Kunde inte spara efter flera försök."
+        )

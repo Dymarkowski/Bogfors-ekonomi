@@ -36,6 +36,7 @@ from logic import (
     create_month_from_templates,
     export_rows,
     format_sek,
+    mark_month_bills_paid,
     missing_amount_bills,
     month_label,
     month_name,
@@ -45,11 +46,13 @@ from logic import (
     normalize_data,
     person_name,
     purchase_balance,
+    set_bill_amount,
+    set_bill_paid,
     settle_up,
     split_label,
     utc_now_iso,
 )
-from storage import StorageError, load_data, persistence_status, save_data
+from storage import StorageError, load_data, persistence_status, save_data, update_data
 from styles import inject_styles
 
 st.set_page_config(
@@ -118,6 +121,16 @@ def load_app_data(*, force: bool = False) -> dict:
 
 def persist(data: dict, message: str) -> dict:
     saved = save_data(normalize_data(data), message=message)
+    st.session_state["data_cache"] = saved
+    import time
+
+    st.session_state["data_loaded_at"] = time.time()
+    return saved
+
+
+def commit_change(mutator, message: str) -> dict:
+    """Spara en ändring utifrån senast lagrade data, inte sessionscachen."""
+    saved = update_data(mutator, message=message)
     st.session_state["data_cache"] = saved
     import time
 
@@ -344,21 +357,28 @@ def render_bill_checklist(data: dict, bills: list[dict], *, editable_amount: boo
                     if new_amount <= 0:
                         flash("Ange ett belopp som är större än 0 kr.", "error")
                     else:
-                        index = _bill_index(data, bill["id"])
-                        if index is not None:
-                            data["bills"][index]["amount"] = round(float(new_amount), 2)
-                            data["bills"][index]["updated_at"] = utc_now_iso()
-                            persist(data, f"Fyll i belopp: {bill['name']}")
+                        try:
+                            commit_change(
+                                lambda latest, bill_id=bill["id"], amount=float(new_amount): set_bill_amount(
+                                    latest, bill_id, amount
+                                ),
+                                f"Fyll i belopp: {bill['name']}",
+                            )
                             flash(f"{bill['name']} är ifylld med {format_sek(new_amount)}.")
+                        except StorageError as exc:
+                            flash(str(exc), "error")
                     st.rerun()
 
         toggle_label = "Markera som obetald" if bill.get("paid") else "Markera som betald"
         if st.button(toggle_label, key=f"toggle-bill-{bill['id']}", width="stretch"):
-            index = _bill_index(data, bill["id"])
-            if index is not None:
-                data["bills"][index]["paid"] = not data["bills"][index]["paid"]
-                persist(data, "Ändra betalstatus")
+            try:
+                commit_change(
+                    lambda latest, bill_id=bill["id"]: set_bill_paid(latest, bill_id),
+                    "Ändra betalstatus",
+                )
                 flash("Betalstatus uppdaterades.")
+            except StorageError as exc:
+                flash(str(exc), "error")
             st.rerun()
 
 
@@ -420,6 +440,53 @@ def page_home(data: dict) -> None:
     purchase_hint = purchase_balance(data.get("purchases") or [], data.get("settlements") or [], settings)
     if purchase_hint["direction"] != "even":
         st.caption(f"Delade köp, separat saldo: {purchase_hint['summary']}.")
+
+    if month_bills:
+        p1 = person_name(settings, "person1")
+        p2 = person_name(settings, "person2")
+        if st.button("Markera alla som betalda", width="stretch"):
+            try:
+                commit_change(
+                    lambda latest, y=year, m=month: mark_month_bills_paid(latest, y, m, True),
+                    "Markera alla som betalda",
+                )
+                flash("Alla räkningar i månaden är markerade som betalda.")
+            except StorageError as exc:
+                flash(str(exc), "error")
+            st.rerun()
+        col_p1, col_p2 = st.columns(2)
+        with col_p1:
+            if st.button(f"Markera {p1}s räkningar som betalda", width="stretch"):
+                try:
+                    commit_change(
+                        lambda latest, y=year, m=month: mark_month_bills_paid(latest, y, m, True, "person1"),
+                        f"Markera {p1}s räkningar som betalda",
+                    )
+                    flash(f"{p1}s räkningar är markerade som betalda.")
+                except StorageError as exc:
+                    flash(str(exc), "error")
+                st.rerun()
+        with col_p2:
+            if st.button(f"Markera {p2}s räkningar som betalda", width="stretch"):
+                try:
+                    commit_change(
+                        lambda latest, y=year, m=month: mark_month_bills_paid(latest, y, m, True, "person2"),
+                        f"Markera {p2}s räkningar som betalda",
+                    )
+                    flash(f"{p2}s räkningar är markerade som betalda.")
+                except StorageError as exc:
+                    flash(str(exc), "error")
+                st.rerun()
+        if st.button("Markera alla som obetalda", width="stretch"):
+            try:
+                commit_change(
+                    lambda latest, y=year, m=month: mark_month_bills_paid(latest, y, m, False),
+                    "Markera alla som obetalda",
+                )
+                flash("Alla räkningar i månaden är markerade som obetalda.")
+            except StorageError as exc:
+                flash(str(exc), "error")
+            st.rerun()
 
     st.markdown('<div class="section-label">Månadens räkningar</div>', unsafe_allow_html=True)
     render_bill_checklist(data, month_bills)
