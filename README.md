@@ -1,4 +1,4 @@
-# Utgiftskollen · Bogfors Ekonomi
+# Utgiftskollen · Dyfors Ekonomi
 
 Utgiftskollen är en Streamlit-app för att hålla koll på gemensamma månadsutgifter. Jimmy och sambon kan lägga in räkningar, markera vad som är betalt och se vem som ska swisha vem.
 
@@ -79,7 +79,7 @@ Lokalt kan samma värden läggas i `.streamlit/secrets.toml`. Den filen är giti
 
 ## 5. Dela med sambon
 
-Skicka appens publika URL och lösenordet till sambon. Byt namnet **Sambo** till rätt namn under **Inställningar**.
+Skicka appens publika URL och lösenordet till Viktoria. Standardnamnen är redan Jimmy och Viktoria, och de kan ändras under **Inställningar**.
 
 Efter fem felaktiga lösenord väntar appen en kort stund innan nya försök tillåts. **Logga ut** finns under **Inställningar**.
 

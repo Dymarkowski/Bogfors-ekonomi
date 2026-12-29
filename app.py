@@ -1,4 +1,4 @@
-"""Utgiftskollen – gemensam månadsbudget för Bogfors Ekonomi."""
+"""Utgiftskollen – gemensam månadsbudget för Dyfors Ekonomi."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ from storage import StorageError, load_data, persistence_status, save_data
 from styles import inject_styles
 
 st.set_page_config(
-    page_title="Utgiftskollen · Bogfors Ekonomi",
+    page_title="Utgiftskollen · Dyfors Ekonomi",
     page_icon="◆",
     layout="centered",
     initial_sidebar_state="collapsed",
@@ -271,7 +271,7 @@ def render_header(data: dict) -> None:
         f"""
         <div class="app-top">
           <div>
-            <p class="brand-kicker">Bogfors Ekonomi</p>
+            <p class="brand-kicker">Dyfors Ekonomi</p>
             <p class="brand-title">Utgiftskollen</p>
             <p class="brand-sub">{html.escape(people)}</p>
           </div>
@@ -854,7 +854,7 @@ def page_totals(data: dict) -> None:
     st.download_button(
         "Ladda ner CSV",
         data=csv_bytes,
-        file_name="bogfors-ekonomi-utgifter.csv",
+        file_name="dyfors-ekonomi-utgifter.csv",
         mime="text/csv",
         width="stretch",
         disabled=not rows,
@@ -944,7 +944,7 @@ def render_setup_needed() -> None:
     st.markdown(
         """
         <div class="login-card">
-          <p class="login-kicker">Bogfors Ekonomi</p>
+          <p class="login-kicker">Dyfors Ekonomi</p>
           <p class="login-title">Utgiftskollen</p>
           <p class="login-copy">Appen saknar lösenord. Lägg in <code>APP_PASSWORD</code> i secrets innan den används publikt.</p>
         </div>
@@ -962,7 +962,7 @@ def render_login() -> None:
     st.markdown(
         """
         <div class="login-card">
-          <p class="login-kicker">Bogfors Ekonomi</p>
+          <p class="login-kicker">Dyfors Ekonomi</p>
           <p class="login-title">Logga in</p>
           <p class="login-copy">Ange hushållets lösenord för att öppna Utgiftskollen.</p>
         </div>
