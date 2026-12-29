@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from datetime import date
 from io import StringIO
 
@@ -34,89 +35,41 @@ from logic import (
     split_label,
 )
 from storage import StorageError, load_data, persistence_status, save_data
+from styles import inject_styles
 
 st.set_page_config(
     page_title="Utgiftskollen · Bogfors Ekonomi",
-    page_icon="🏠",
+    page_icon="◆",
     layout="centered",
-    initial_sidebar_state="auto",
+    initial_sidebar_state="collapsed",
 )
 
 CACHE_TTL_SECONDS = 8
+NAV_PRIMARY = ["Hem", "Utgifter", "Avräkning", "Mer"]
+NAV_MORE = ["Totalt", "Inställningar", "Lägg till"]
 
-CUSTOM_CSS = """
-<style>
-    .block-container { padding-top: 1.2rem; padding-bottom: 3rem; max-width: 760px; }
-    h1, h2, h3 { letter-spacing: -0.02em; }
-    .app-kicker {
-        color: #1F7A6B;
-        font-weight: 700;
-        font-size: 0.85rem;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        margin-bottom: 0.15rem;
-    }
-    .kpi-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 0.7rem;
-        margin: 0.4rem 0 1.1rem 0;
-    }
-    .kpi-card {
-        background: #ffffff;
-        border: 1px solid #e4ddd2;
-        border-radius: 16px;
-        padding: 0.9rem 1rem;
-        box-shadow: 0 1px 2px rgba(28, 40, 51, 0.04);
-    }
-    .kpi-label { color: #5d6d7e; font-size: 0.82rem; margin-bottom: 0.2rem; }
-    .kpi-value { font-size: 1.25rem; font-weight: 700; color: #1C2833; }
-    .kpi-card.accent { background: #e8f4f1; border-color: #b7d9d1; }
-    .settle-box {
-        background: #1F7A6B;
-        color: white;
-        border-radius: 18px;
-        padding: 1.1rem 1.2rem;
-        margin: 0.6rem 0 1.1rem 0;
-    }
-    .settle-box h3 { color: white; margin: 0 0 0.35rem 0; }
-    .settle-box p { margin: 0; font-size: 1.05rem; }
-    .expense-card {
-        background: #ffffff;
-        border: 1px solid #e4ddd2;
-        border-radius: 16px;
-        padding: 0.85rem 1rem 0.4rem 1rem;
-        margin-bottom: 0.7rem;
-    }
-    .status-paid { color: #1F7A6B; font-weight: 700; }
-    .status-unpaid { color: #B45309; font-weight: 700; }
-    .muted { color: #5d6d7e; font-size: 0.9rem; }
-    div[data-testid="stMetricValue"] { font-size: 1.3rem; }
-    .stButton button { min-height: 2.7rem; border-radius: 12px; }
-    @media (max-width: 640px) {
-        .kpi-grid { grid-template-columns: 1fr 1fr; }
-        .kpi-value { font-size: 1.1rem; }
-        .block-container { padding-left: 0.8rem; padding-right: 0.8rem; }
-    }
-</style>
-"""
+CATEGORY_TONES = {
+    "Boende & Hyra": "#E2B07A",
+    "Mat & Dagligvaror": "#7DDBC3",
+    "El & Bredband": "#8FB4D9",
+    "Transport & Bil": "#C9B48A",
+    "Försäkringar": "#B7A6D9",
+    "Prenumerationer": "#D7A0B0",
+    "Nöje & Restaurang": "#E0A36A",
+    "Hem & Inredning": "#9FCBB0",
+    "Övrigt": "#A8B0B8",
+}
 
-
-def inject_css() -> None:
-    st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
-
-
-def kpi_html(label: str, value: str, accent: bool = False) -> str:
-    klass = "kpi-card accent" if accent else "kpi-card"
-    return (
-        f'<div class="{klass}"><div class="kpi-label">{label}</div>'
-        f'<div class="kpi-value">{value}</div></div>'
-    )
-
-
-def render_kpis(items: list[tuple[str, str, bool]]) -> None:
-    cards = "".join(kpi_html(label, value, accent) for label, value, accent in items)
-    st.markdown(f'<div class="kpi-grid">{cards}</div>', unsafe_allow_html=True)
+SWEDISH_AXIS = alt.Axis(
+    labelExpr="replace(datum.label, ',', ' ')",
+    labelColor="#9AA3AD",
+    titleColor="#9AA3AD",
+    gridColor="rgba(255,255,255,0.06)",
+    domainColor="rgba(255,255,255,0.08)",
+    tickColor="rgba(255,255,255,0.08)",
+    labelFont="Manrope",
+    titleFont="Manrope",
+)
 
 
 def current_period() -> tuple[int, int]:
@@ -128,7 +81,7 @@ def ensure_state() -> None:
     year, month = current_period()
     st.session_state.setdefault("year", year)
     st.session_state.setdefault("month", month)
-    st.session_state.setdefault("page", "Översikt")
+    st.session_state.setdefault("page", "Hem")
     st.session_state.setdefault("data_cache", None)
     st.session_state.setdefault("data_loaded_at", 0.0)
     st.session_state.setdefault("flash", None)
@@ -213,34 +166,71 @@ def split_options(settings: dict) -> list[tuple[str, str]]:
     ]
 
 
-SWEDISH_AXIS = alt.Axis(labelExpr="replace(datum.label, ',', ' ')")
+def category_tone(category: str) -> str:
+    return CATEGORY_TONES.get(category, "#A8B0B8")
+
+
+def category_mark(category: str) -> str:
+    parts = [part for part in category.replace("&", " ").split() if part]
+    if not parts:
+        return "Öv"
+    if len(parts) == 1:
+        return parts[0][:2].capitalize()
+    return (parts[0][0] + parts[1][0]).upper()
+
+
+def style_chart(chart: alt.Chart) -> alt.Chart:
+    return (
+        chart.configure(background="#171B22")
+        .configure_view(strokeWidth=0, fill="#171B22")
+        .configure_axis(
+            labelColor="#9AA3AD",
+            titleColor="#9AA3AD",
+            gridColor="rgba(255,255,255,0.06)",
+            domainColor="rgba(255,255,255,0.08)",
+            tickColor="rgba(255,255,255,0.08)",
+            labelFont="Manrope",
+            titleFont="Manrope",
+        )
+        .configure_legend(labelColor="#F4F1EA", titleColor="#9AA3AD")
+    )
 
 
 def category_chart(rows: list[dict]) -> None:
     if not rows:
-        st.info("Inga utgifter att visa ännu.")
+        st.markdown('<div class="empty-card">Inga utgifter att visa ännu.</div>', unsafe_allow_html=True)
         return
     df = pd.DataFrame(rows)
     df["etikett"] = df["amount"].map(format_sek)
+    df["ton"] = df["category"].map(category_tone)
     chart = (
         alt.Chart(df)
-        .mark_bar(cornerRadiusEnd=6, color="#1F7A6B")
+        .mark_bar(cornerRadiusEnd=7, height=16)
         .encode(
             x=alt.X("amount:Q", title="Belopp (kr)", axis=SWEDISH_AXIS),
-            y=alt.Y("category:N", sort="-x", title=""),
+            y=alt.Y(
+                "category:N",
+                sort="-x",
+                title="",
+                axis=alt.Axis(labelLimit=240, labelColor="#C5CDD6", labelFont="Manrope"),
+            ),
+            color=alt.Color("ton:N", scale=None, legend=None),
             tooltip=[
                 alt.Tooltip("category:N", title="Kategori"),
                 alt.Tooltip("etikett:N", title="Belopp"),
             ],
         )
-        .properties(height=max(180, 36 * len(df)))
+        .properties(height=max(180, 38 * len(df)))
     )
-    st.altair_chart(chart, width="stretch")
+    st.altair_chart(style_chart(chart), width="stretch")
 
 
 def trend_chart(rows: list[dict]) -> None:
     if not rows:
-        st.info("Det finns ingen historik att rita upp ännu.")
+        st.markdown(
+            '<div class="empty-card">Det finns ingen historik att rita upp ännu.</div>',
+            unsafe_allow_html=True,
+        )
         return
     df = pd.DataFrame(rows)
     df["totalt_etikett"] = df["total"].map(format_sek)
@@ -248,7 +238,7 @@ def trend_chart(rows: list[dict]) -> None:
     df["obetalt_etikett"] = df["unpaid"].map(format_sek)
     chart = (
         alt.Chart(df)
-        .mark_line(point=True, color="#1F7A6B", strokeWidth=3)
+        .mark_line(point=alt.OverlayMarkDef(filled=True, size=70), color="#E2B07A", strokeWidth=3)
         .encode(
             x=alt.X("label:N", title="", sort=list(df["label"])),
             y=alt.Y("total:Q", title="Totalt (kr)", axis=SWEDISH_AXIS),
@@ -261,67 +251,239 @@ def trend_chart(rows: list[dict]) -> None:
         )
         .properties(height=280)
     )
-    st.altair_chart(chart, width="stretch")
+    st.altair_chart(style_chart(chart), width="stretch")
 
 
-def render_sidebar(data: dict) -> str:
+def render_header(data: dict) -> None:
     status = persistence_status()
-    with st.sidebar:
-        st.markdown("### Utgiftskollen")
-        st.caption("Bogfors Ekonomi")
-        if status["active"]:
-            st.success(status["label"])
-        else:
-            st.warning(status["label"])
-        st.caption(status["detail"])
-        st.divider()
-        pages = [
-            "Översikt",
-            "Lägg till utgift",
-            "Utgifter",
-            "Avräkning",
-            "Totalt",
-            "Inställningar",
-        ]
-        page = st.radio("Meny", pages, index=pages.index(st.session_state.get("page", "Översikt")))
-        st.session_state["page"] = page
-        st.divider()
-        if st.button("Uppdatera data", width="stretch"):
-            try:
-                load_app_data(force=True)
-                flash("Datan är uppdaterad.")
-            except StorageError as exc:
-                flash(str(exc), "error")
-            st.rerun()
-        settings = data["settings"]
-        st.caption(
-            f"{person_name(settings, 'person1')} · {person_name(settings, 'person2')}"
+    chip_class = "status-chip live" if status["active"] else "status-chip"
+    settings = data["settings"]
+    people = f"{person_name(settings, 'person1')} · {person_name(settings, 'person2')}"
+    st.markdown(
+        f"""
+        <div class="app-top">
+          <div>
+            <p class="brand-kicker">Bogfors Ekonomi</p>
+            <p class="brand-title">Utgiftskollen</p>
+            <p class="brand-sub">{html.escape(people)}</p>
+          </div>
+          <div class="{chip_class}"><span class="dot"></span>{html.escape(status["label"])}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_nav() -> str:
+    current = st.session_state.get("page", "Hem")
+    primary_default = current if current in NAV_PRIMARY else "Mer"
+    selected = st.pills(
+        "Meny",
+        NAV_PRIMARY,
+        default=primary_default,
+        label_visibility="collapsed",
+        key="main_nav",
+    )
+    choice = selected or primary_default
+    if choice == "Mer":
+        more_default = current if current in NAV_MORE else "Totalt"
+        more = st.pills(
+            "Mer",
+            NAV_MORE,
+            default=more_default,
+            label_visibility="collapsed",
+            key="more_nav",
         )
+        page = more or more_default
+    else:
+        page = choice
+    st.session_state["page"] = page
     return page
 
 
-def page_overview(data: dict) -> None:
-    settings = data["settings"]
-    st.markdown('<div class="app-kicker">Månadsöversikt</div>', unsafe_allow_html=True)
-    st.title("Utgiftskollen")
-    year, month = period_selector(data)
-    st.subheader(month_label(year, month).capitalize())
+def render_kpis(items: list[tuple[str, str, bool]]) -> None:
+    cards = []
+    for label, value, accent in items:
+        klass = "kpi-card accent" if accent else "kpi-card"
+        cards.append(
+            f'<div class="{klass}"><div class="kpi-label">{html.escape(label)}</div>'
+            f'<div class="kpi-value">{html.escape(value)}</div></div>'
+        )
+    st.markdown(f'<div class="kpi-grid">{"".join(cards)}</div>', unsafe_allow_html=True)
 
+
+def render_hero(settle: dict) -> None:
+    if settle["direction"] == "even":
+        amount = "Jämnt"
+        copy = settle["summary"]
+    else:
+        amount = format_sek(settle["amount"])
+        copy = settle["summary"]
+    st.markdown(
+        f"""
+        <div class="hero-card">
+          <div class="hero-kicker">Att swisha</div>
+          <div class="hero-amount">{html.escape(amount)}</div>
+          <div class="hero-copy">{html.escape(copy)}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_category_rows(rows: list[dict]) -> None:
+    if not rows:
+        return
+    peak = max(row["amount"] for row in rows) or 1
+    blocks = []
+    for row in rows:
+        width = max(6, round(row["amount"] / peak * 100))
+        blocks.append(
+            f"""
+            <div class="cat-row">
+              <div style="flex:1">
+                <div class="cat-name">{html.escape(row["category"])}</div>
+                <div class="bar-track"><div class="bar-fill" style="width:{width}%; background:{category_tone(row["category"])}"></div></div>
+              </div>
+              <div class="cat-amount">{html.escape(format_sek(row["amount"]))}</div>
+            </div>
+            """
+        )
+    st.markdown("".join(blocks), unsafe_allow_html=True)
+
+
+def render_person_cards(people: dict, settings: dict) -> None:
+    blocks = []
+    for key in ("person1", "person2"):
+        name = person_name(settings, key)
+        paid = format_sek(people[key]["paid"])
+        share = format_sek(people[key]["share"])
+        blocks.append(
+            f"""
+            <div class="person-card">
+              <div>
+                <div class="person-name">{html.escape(name)}</div>
+                <div class="person-meta">Andel {html.escape(share)}</div>
+              </div>
+              <div class="person-amount">{html.escape(paid)}</div>
+            </div>
+            """
+        )
+    st.markdown("".join(blocks), unsafe_allow_html=True)
+
+
+def save_new_expense(
+    data: dict,
+    *,
+    year: int,
+    month: int,
+    category: str,
+    custom_category: str,
+    amount: float,
+    paid_by: str,
+    split: str,
+    description: str,
+    paid: bool,
+    fixed: bool,
+) -> bool:
+    settings = data["settings"]
+    chosen_category = custom_category.strip() or category
+    if amount <= 0:
+        st.error("Ange ett belopp som är större än 0 kr.")
+        return False
+    try:
+        if chosen_category not in settings["categories"]:
+            data["settings"] = add_category(settings, chosen_category)
+        expense = new_expense(
+            year=year,
+            month=month,
+            category=chosen_category,
+            amount=float(amount),
+            paid_by=paid_by,
+            split=split,
+            description=description,
+            paid=paid,
+            fixed=fixed,
+        )
+        data["expenses"].append(expense)
+        persist(data, f"Lägg till utgift: {chosen_category}")
+        flash(f"Utgiften på {format_sek(amount)} sparades.")
+        return True
+    except (StorageError, ValueError) as exc:
+        st.error(str(exc))
+        return False
+
+
+def render_quick_add(data: dict, year: int, month: int) -> None:
+    settings = data["settings"]
+    st.markdown(
+        """
+        <div class="quick-title">Snabbregistrering</div>
+        <div class="quick-help">Belopp, kategori och vem som betalade. Resten kan vänta.</div>
+        """,
+        unsafe_allow_html=True,
+    )
+    with st.form("quick_add", clear_on_submit=True):
+        amount = st.number_input("Belopp (kr)", min_value=0.0, step=1.0, format="%.2f", key="quick_amount")
+        category = st.selectbox("Kategori", settings["categories"], key="quick_category")
+        paid_by = st.radio(
+            "Vem som betalar",
+            ["person1", "person2"],
+            format_func=lambda key: person_name(settings, key),
+            horizontal=True,
+            key="quick_payer",
+        )
+        with st.expander("Fler detaljer"):
+            description = st.text_input("Beskrivning", placeholder="Till exempel hyra, ICA eller SL")
+            split = st.radio(
+                "Fördelning",
+                [SPLIT_DEFAULT, SPLIT_PERSON1, SPLIT_PERSON2],
+                format_func=lambda key: split_label(key, settings),
+                key="quick_split",
+            )
+            custom_category = st.text_input("Egen kategori (valfritt)")
+            paid = st.checkbox("Betald", value=False, key="quick_paid")
+            fixed = st.checkbox("Fast utgift", value=False, key="quick_fixed")
+        submitted = st.form_submit_button("Spara utgift", width="stretch", type="primary")
+
+    if submitted and save_new_expense(
+        data,
+        year=year,
+        month=month,
+        category=category,
+        custom_category=custom_category,
+        amount=float(amount),
+        paid_by=paid_by,
+        split=split,
+        description=description,
+        paid=paid,
+        fixed=fixed,
+    ):
+        st.rerun()
+
+
+def page_home(data: dict) -> None:
+    settings = data["settings"]
+    year = int(st.session_state["year"])
+    month = int(st.session_state["month"])
+
+    render_quick_add(data, year, month)
+    year, month = period_selector(data)
     month_expenses = expenses_for_month(data["expenses"], year, month)
     totals = month_totals(month_expenses)
     settle = settlement(month_expenses, settings, paid_only=True)
-
+    st.markdown(
+        f'<div class="section-label">{html.escape(month_label(year, month).capitalize())}</div>',
+        unsafe_allow_html=True,
+    )
+    render_hero(settle)
     render_kpis(
         [
             ("Totalt", format_sek(totals["total"]), False),
             ("Betalt", format_sek(totals["paid"]), False),
-            ("Obetalt", format_sek(totals["unpaid"]), False),
-            ("Avräkning", format_sek(settle["amount"]) if settle["amount"] else "Jämnt", True),
+            ("Obetalt", format_sek(totals["unpaid"]), True),
+            ("Poster", str(len(month_expenses)), False),
         ]
-    )
-    st.markdown(
-        f'<div class="settle-box"><h3>Vem ska betala vad</h3><p>{settle["summary"]}</p></div>',
-        unsafe_allow_html=True,
     )
     if totals["unpaid"]:
         st.caption(
@@ -329,15 +491,18 @@ def page_overview(data: dict) -> None:
             f"Obetalda poster på {format_sek(totals['unpaid'])} ingår inte ännu."
         )
 
+    unpaid = [e for e in month_expenses if not e.get("paid")]
+    if unpaid:
+        st.markdown('<div class="section-label">Väntar på betalning</div>', unsafe_allow_html=True)
+        render_expense_rows(data, unpaid[:4], compact=True)
+
     prev_year, prev_month = previous_month(year, month)
     if st.button(
         f"Kopiera fasta utgifter från {month_label(prev_year, prev_month)}",
         width="stretch",
     ):
         try:
-            updated, copied = copy_fixed_expenses(
-                data, target_year=year, target_month=month
-            )
+            updated, copied = copy_fixed_expenses(data, target_year=year, target_month=month)
             if copied:
                 persist(updated, f"Kopiera fasta utgifter till {month_label(year, month)}")
                 if copied == 1:
@@ -354,52 +519,25 @@ def page_overview(data: dict) -> None:
             flash(str(exc), "error")
         st.rerun()
 
-    st.markdown("### Per kategori")
+    st.markdown('<div class="section-label">Per kategori</div>', unsafe_allow_html=True)
     breakdown = category_breakdown(month_expenses)
     category_chart(breakdown)
-    if breakdown:
-        table = pd.DataFrame(
-            {
-                "Kategori": [row["category"] for row in breakdown],
-                "Belopp": [format_sek(row["amount"]) for row in breakdown],
-            }
-        )
-        st.dataframe(table, hide_index=True, width="stretch")
+    render_category_rows(breakdown)
 
-    st.markdown("### Per person")
-    people = person_breakdown(month_expenses, settings)
-    p1 = person_name(settings, "person1")
-    p2 = person_name(settings, "person2")
-    person_table = pd.DataFrame(
-        [
-            {
-                "Person": p1,
-                "Har lagt ut": format_sek(people["person1"]["paid"]),
-                "Andel av månaden": format_sek(people["person1"]["share"]),
-            },
-            {
-                "Person": p2,
-                "Har lagt ut": format_sek(people["person2"]["paid"]),
-                "Andel av månaden": format_sek(people["person2"]["share"]),
-            },
-        ]
-    )
-    st.dataframe(person_table, hide_index=True, width="stretch")
-    st.caption("Tabellen ovan visar alla utgifter i månaden, både betalda och obetalda.")
+    st.markdown('<div class="section-label">Per person</div>', unsafe_allow_html=True)
+    render_person_cards(person_breakdown(month_expenses, settings), settings)
+    st.caption("Personkorten visar alla utgifter i månaden, både betalda och obetalda.")
 
 
 def page_add(data: dict) -> None:
     settings = data["settings"]
-    st.markdown('<div class="app-kicker">Ny post</div>', unsafe_allow_html=True)
-    st.title("Lägg till utgift")
+    st.markdown('<div class="section-label">Fullständigt formulär</div>', unsafe_allow_html=True)
     year, month = period_selector(data)
-
-    categories = list(settings["categories"])
     split_choices = split_options(settings)
     split_labels = {key: label for key, label in split_choices}
 
     with st.form("add_expense", clear_on_submit=True):
-        category = st.selectbox("Kategori", categories)
+        category = st.selectbox("Kategori", settings["categories"])
         custom_category = st.text_input(
             "Egen kategori (valfritt)",
             placeholder="Lämna tomt för att använda kategorin ovan",
@@ -419,34 +557,22 @@ def page_add(data: dict) -> None:
         description = st.text_input("Beskrivning", placeholder="Till exempel hyra, ICA eller SL")
         paid = st.checkbox("Betald", value=False)
         fixed = st.checkbox("Fast utgift (kan kopieras till nästa månad)", value=False)
-        submitted = st.form_submit_button("Spara utgift", width="stretch")
+        submitted = st.form_submit_button("Spara utgift", width="stretch", type="primary")
 
-    if submitted:
-        chosen_category = custom_category.strip() or category
-        if amount <= 0:
-            st.error("Ange ett belopp som är större än 0 kr.")
-            return
-        try:
-            if chosen_category not in settings["categories"]:
-                settings = add_category(settings, chosen_category)
-                data["settings"] = settings
-            expense = new_expense(
-                year=year,
-                month=month,
-                category=chosen_category,
-                amount=float(amount),
-                paid_by=paid_by,
-                split=split,
-                description=description,
-                paid=paid,
-                fixed=fixed,
-            )
-            data["expenses"].append(expense)
-            persist(data, f"Lägg till utgift: {chosen_category}")
-            flash(f"Utgiften på {format_sek(amount)} sparades.")
-            st.rerun()
-        except (StorageError, ValueError) as exc:
-            st.error(str(exc))
+    if submitted and save_new_expense(
+        data,
+        year=year,
+        month=month,
+        category=category,
+        custom_category=custom_category,
+        amount=float(amount),
+        paid_by=paid_by,
+        split=split,
+        description=description,
+        paid=paid,
+        fixed=fixed,
+    ):
+        st.rerun()
 
 
 def _expense_index(data: dict, expense_id: str) -> int | None:
@@ -456,56 +582,30 @@ def _expense_index(data: dict, expense_id: str) -> int | None:
     return None
 
 
-def page_expenses(data: dict) -> None:
+def render_expense_rows(data: dict, expenses: list[dict], *, compact: bool = False) -> None:
     settings = data["settings"]
-    st.markdown('<div class="app-kicker">Hantera poster</div>', unsafe_allow_html=True)
-    st.title("Utgifter")
-    year, month = period_selector(data)
-    month_expenses = expenses_for_month(data["expenses"], year, month)
-
-    status = st.selectbox(
-        "Status",
-        ["alla", "obetalda", "betalda"],
-        format_func=lambda value: {"alla": "Alla", "obetalda": "Obetalda", "betalda": "Betalda"}[value],
-    )
-    categories = ["alla"] + list(settings["categories"])
-    category = st.selectbox(
-        "Kategori",
-        categories,
-        format_func=lambda value: "Alla kategorier" if value == "alla" else value,
-    )
-    person = st.selectbox(
-        "Person",
-        ["alla", "person1", "person2"],
-        format_func=lambda value: "Båda" if value == "alla" else person_name(settings, value),
-    )
-
-    visible = filter_expenses(month_expenses, status=status, category=category, person=person)
-    count = len(visible)
-    noun = "utgift" if count == 1 else "utgifter"
-    st.caption(f"{count} {noun} visas för {month_label(year, month)}.")
-
-    if not visible:
-        st.info("Inga utgifter matchar filtren.")
-        return
-
-    for expense in visible:
+    for expense in expenses:
         status_text = "Betald" if expense["paid"] else "Obetald"
-        status_class = "status-paid" if expense["paid"] else "status-unpaid"
+        status_class = "paid" if expense["paid"] else "unpaid"
         title = expense["description"] or expense["category"]
         st.markdown(
             f"""
-            <div class="expense-card">
-              <div class="{status_class}">{status_text}</div>
-              <strong>{title}</strong>
-              <div class="muted">{expense["category"]} · {format_sek(expense["amount"])}</div>
-              <div class="muted">{person_name(settings, expense["paid_by"])} betalade · {split_label(expense["split"], settings)}</div>
+            <div class="tx-row">
+              <div class="tx-chip" style="background:{category_tone(expense["category"])}">{html.escape(category_mark(expense["category"]))}</div>
+              <div>
+                <div class="tx-title">{html.escape(title)}</div>
+                <div class="tx-meta">{html.escape(expense["category"])} · {html.escape(person_name(settings, expense["paid_by"]))} · {html.escape(split_label(expense["split"], settings))}</div>
+              </div>
+              <div>
+                <div class="tx-amount">{html.escape(format_sek(expense["amount"]))}</div>
+                <span class="tx-status {status_class}">{status_text}</span>
+              </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
         toggle_label = "Markera som obetald" if expense["paid"] else "Markera som betald"
-        if st.button(toggle_label, key=f"toggle-{expense['id']}", width="stretch"):
+        if st.button(toggle_label, key=f"toggle-{expense['id']}-{'c' if compact else 'f'}", width="stretch"):
             index = _expense_index(data, expense["id"])
             if index is not None:
                 try:
@@ -515,6 +615,9 @@ def page_expenses(data: dict) -> None:
                 except StorageError as exc:
                     flash(str(exc), "error")
                 st.rerun()
+
+        if compact:
+            continue
 
         with st.expander("Redigera eller ta bort"):
             with st.form(f"edit-{expense['id']}"):
@@ -565,7 +668,7 @@ def page_expenses(data: dict) -> None:
                     value=bool(expense["fixed"]),
                     key=f"fixed-{expense['id']}",
                 )
-                save_edit = st.form_submit_button("Spara ändringar", width="stretch")
+                save_edit = st.form_submit_button("Spara ändringar", width="stretch", type="primary")
             if save_edit:
                 if new_amount <= 0:
                     st.error("Ange ett belopp som är större än 0 kr.")
@@ -605,22 +708,57 @@ def page_expenses(data: dict) -> None:
                     st.error(str(exc))
 
 
+def page_expenses(data: dict) -> None:
+    settings = data["settings"]
+    st.markdown('<div class="section-label">Utgifter</div>', unsafe_allow_html=True)
+    year, month = period_selector(data)
+    month_expenses = expenses_for_month(data["expenses"], year, month)
+
+    status_label = st.pills(
+        "Status",
+        ["Alla", "Obetalda", "Betalda"],
+        default="Alla",
+        key="expense_status",
+    )
+    status = {"Alla": "alla", "Obetalda": "obetalda", "Betalda": "betalda"}.get(status_label or "Alla", "alla")
+    filter_col1, filter_col2 = st.columns(2)
+    categories = ["alla"] + list(settings["categories"])
+    with filter_col1:
+        category = st.selectbox(
+            "Kategori",
+            categories,
+            format_func=lambda value: "Alla kategorier" if value == "alla" else value,
+        )
+    with filter_col2:
+        person = st.selectbox(
+            "Person",
+            ["alla", "person1", "person2"],
+            format_func=lambda value: "Båda" if value == "alla" else person_name(settings, value),
+        )
+
+    visible = filter_expenses(month_expenses, status=status, category=category, person=person)
+    count = len(visible)
+    noun = "utgift" if count == 1 else "utgifter"
+    st.caption(f"{count} {noun} visas för {month_label(year, month)}.")
+
+    if not visible:
+        st.markdown('<div class="empty-card">Inga utgifter matchar filtren.</div>', unsafe_allow_html=True)
+        return
+
+    render_expense_rows(data, visible, compact=False)
+
+
 def page_settlement(data: dict) -> None:
     settings = data["settings"]
-    st.markdown('<div class="app-kicker">Swish mellan er</div>', unsafe_allow_html=True)
-    st.title("Vem ska betala vad")
+    st.markdown('<div class="section-label">Vem ska betala vad</div>', unsafe_allow_html=True)
     year, month = period_selector(data)
     month_expenses = expenses_for_month(data["expenses"], year, month)
     settle = settlement(month_expenses, settings, paid_only=True)
     p1 = person_name(settings, "person1")
     p2 = person_name(settings, "person2")
 
-    st.subheader(month_label(year, month).capitalize())
-    st.markdown(
-        f'<div class="settle-box"><h3>Att swisha</h3><p>{settle["summary"]}</p></div>',
-        unsafe_allow_html=True,
-    )
-
+    st.caption(month_label(year, month).capitalize())
+    render_hero(settle)
     render_kpis(
         [
             ("Totalt i månaden", format_sek(settle["total"]), False),
@@ -630,23 +768,23 @@ def page_settlement(data: dict) -> None:
         ]
     )
 
-    share_table = pd.DataFrame(
-        [
-            {
-                "Person": p1,
-                "Har lagt ut": format_sek(settle["person1_paid"]),
-                "Ska stå för": format_sek(settle["person1_share"]),
-                "Skillnad": format_sek(round(settle["person1_paid"] - settle["person1_share"], 2)),
-            },
-            {
-                "Person": p2,
-                "Har lagt ut": format_sek(settle["person2_paid"]),
-                "Ska stå för": format_sek(settle["person2_share"]),
-                "Skillnad": format_sek(round(settle["person2_paid"] - settle["person2_share"], 2)),
-            },
-        ]
-    )
-    st.dataframe(share_table, hide_index=True, width="stretch")
+    for key, name in (("person1", p1), ("person2", p2)):
+        paid = settle[f"{key}_paid"]
+        share = settle[f"{key}_share"]
+        diff = round(paid - share, 2)
+        st.markdown(
+            f"""
+            <div class="person-card">
+              <div>
+                <div class="person-name">{html.escape(name)}</div>
+                <div class="person-meta">Ska stå för {html.escape(format_sek(share))} · skillnad {html.escape(format_sek(diff))}</div>
+              </div>
+              <div class="person-amount">{html.escape(format_sek(paid))}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
     st.caption(
         "Positiv skillnad betyder att personen har lagt ut mer än sin andel. "
         "Avräkningen gäller utgifter som är markerade som betalda."
@@ -666,14 +804,10 @@ def page_settlement(data: dict) -> None:
 def page_totals(data: dict) -> None:
     settings = data["settings"]
     expenses = data["expenses"]
-    st.markdown('<div class="app-kicker">Historik</div>', unsafe_allow_html=True)
-    st.title("Totalt över tid")
+    st.markdown('<div class="section-label">Totalt över tid</div>', unsafe_allow_html=True)
 
     years = available_years(expenses)
-    year_choice = st.selectbox(
-        "År",
-        ["Alla år"] + [str(year) for year in years],
-    )
+    year_choice = st.selectbox("År", ["Alla år"] + [str(year) for year in years])
     if year_choice == "Alla år":
         selected = list(expenses)
         scope_label = "alla månader"
@@ -687,49 +821,24 @@ def page_totals(data: dict) -> None:
         [
             ("Totalt", format_sek(totals["total"]), False),
             ("Betalt", format_sek(totals["paid"]), False),
-            ("Obetalt", format_sek(totals["unpaid"]), False),
-            ("Poster", str(len(selected)), True),
+            ("Obetalt", format_sek(totals["unpaid"]), True),
+            ("Poster", str(len(selected)), False),
         ]
     )
     st.caption(f"Sammanställning för {scope_label}. {settle['summary']}")
 
-    st.markdown("### Månadsutveckling")
+    st.markdown('<div class="section-label">Månadsutveckling</div>', unsafe_allow_html=True)
     trend_chart(monthly_trend(selected))
 
-    st.markdown("### Kategorier")
+    st.markdown('<div class="section-label">Kategorier</div>', unsafe_allow_html=True)
     breakdown = category_breakdown(selected)
     category_chart(breakdown)
-    if breakdown:
-        table = pd.DataFrame(
-            {
-                "Kategori": [row["category"] for row in breakdown],
-                "Belopp": [format_sek(row["amount"]) for row in breakdown],
-            }
-        )
-        st.dataframe(table, hide_index=True, width="stretch")
+    render_category_rows(breakdown)
 
-    st.markdown("### Per person")
-    people = person_breakdown(selected, settings)
-    st.dataframe(
-        pd.DataFrame(
-            [
-                {
-                    "Person": person_name(settings, "person1"),
-                    "Har lagt ut": format_sek(people["person1"]["paid"]),
-                    "Andel": format_sek(people["person1"]["share"]),
-                },
-                {
-                    "Person": person_name(settings, "person2"),
-                    "Har lagt ut": format_sek(people["person2"]["paid"]),
-                    "Andel": format_sek(people["person2"]["share"]),
-                },
-            ]
-        ),
-        hide_index=True,
-        width="stretch",
-    )
+    st.markdown('<div class="section-label">Per person</div>', unsafe_allow_html=True)
+    render_person_cards(person_breakdown(selected, settings), settings)
 
-    st.markdown("### Exportera")
+    st.markdown('<div class="section-label">Exportera</div>', unsafe_allow_html=True)
     rows = expenses_to_csv_rows(selected, settings)
     csv_buffer = StringIO()
     pd.DataFrame(rows).to_csv(csv_buffer, index=False, sep=";")
@@ -747,13 +856,20 @@ def page_totals(data: dict) -> None:
 def page_settings(data: dict) -> None:
     settings = data["settings"]
     status = persistence_status()
-    st.markdown('<div class="app-kicker">Anpassa appen</div>', unsafe_allow_html=True)
-    st.title("Inställningar")
+    st.markdown('<div class="section-label">Inställningar</div>', unsafe_allow_html=True)
 
     if status["active"]:
         st.success(f"{status['label']}. {status['detail']}")
     else:
         st.warning(f"{status['label']}. {status['detail']}")
+
+    if st.button("Uppdatera data", width="stretch"):
+        try:
+            load_app_data(force=True)
+            flash("Datan är uppdaterad.")
+        except StorageError as exc:
+            flash(str(exc), "error")
+        st.rerun()
 
     with st.form("settings_form"):
         person1 = st.text_input("Namn på person 1", value=settings["person1_name"])
@@ -766,7 +882,7 @@ def page_settings(data: dict) -> None:
             help="Resten läggs på den andra personen. Använd till exempel inkomstfördelning.",
         )
         st.caption(f"Då blir standardfördelningen {share1}/{100 - share1}.")
-        saved = st.form_submit_button("Spara inställningar", width="stretch")
+        saved = st.form_submit_button("Spara inställningar", width="stretch", type="primary")
     if saved:
         name1 = person1.strip()
         name2 = person2.strip()
@@ -785,8 +901,12 @@ def page_settings(data: dict) -> None:
             except StorageError as exc:
                 st.error(str(exc))
 
-    st.markdown("### Kategorier")
-    st.write(", ".join(settings["categories"]))
+    st.markdown('<div class="section-label">Kategorier</div>', unsafe_allow_html=True)
+    chips = "".join(
+        f'<span class="status-chip" style="margin:0 0.35rem 0.35rem 0">{html.escape(name)}</span>'
+        for name in settings["categories"]
+    )
+    st.markdown(chips, unsafe_allow_html=True)
     with st.form("add_category"):
         new_cat = st.text_input("Ny kategori")
         add_clicked = st.form_submit_button("Lägg till kategori", width="stretch")
@@ -799,7 +919,7 @@ def page_settings(data: dict) -> None:
         except (StorageError, ValueError) as exc:
             st.error(str(exc))
 
-    st.markdown("### Så här sparas datan")
+    st.markdown('<div class="section-label">Så här sparas datan</div>', unsafe_allow_html=True)
     st.write(
         "När `GITHUB_TOKEN` och `GITHUB_REPO` finns i appens secrets sparas "
         "`data/expenses.json` direkt till GitHub. Annars används den lokala filen, "
@@ -808,7 +928,7 @@ def page_settings(data: dict) -> None:
 
 
 def main() -> None:
-    inject_css()
+    inject_styles()
     ensure_state()
     show_flash()
     try:
@@ -818,20 +938,20 @@ def main() -> None:
         st.stop()
         return
 
-    page = render_sidebar(data)
+    render_header(data)
+    page = render_nav()
     pages = {
-        "Översikt": page_overview,
-        "Lägg till utgift": page_add,
+        "Hem": page_home,
         "Utgifter": page_expenses,
         "Avräkning": page_settlement,
         "Totalt": page_totals,
         "Inställningar": page_settings,
+        "Lägg till": page_add,
     }
-    pages.get(page, page_overview)(data)
+    pages.get(page, page_home)(data)
 
 
 if __name__ == "__main__":
     main()
 else:
-    # Streamlit kör filen som modul, så gränssnittet ska starta även då.
     main()
